@@ -3,8 +3,13 @@
 PORT=5178
 echo "Attempting to restart frontend on port $PORT..."
 
-# Find and kill any process running on the port
-PID=$(lsof -t -i :$PORT)
+export PATH="$HOME/.local/bin:$HOME/.local/node/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if ! command -v npm >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
+  . "$HOME/.nvm/nvm.sh"
+fi
+
+# Find and kill any process listening on the port
+PID=$(lsof -t -i :$PORT -sTCP:LISTEN)
 if [ -n "$PID" ]; then
   echo "Killing existing process $PID on port $PORT..."
   kill -9 $PID
