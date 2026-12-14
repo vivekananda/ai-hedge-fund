@@ -8,14 +8,23 @@ from src.db.connection import SessionLocal
 from src.db.models import DailyPrice, Stock
 from src.db.queries import init_db, save_daily_prices, get_all_stocks
 from src.data.universe import sync_nifty500_universe
-from src.data.yfinance_client import fetch_yfinance_prices
+from src.data.yfinance_client import (
+    DEFAULT_YFINANCE_REQUEST_DELAY,
+    YFinanceRateLimiter,
+    fetch_yfinance_prices,
+)
 
 def get_latest_price_date(db: Session, symbol: str) -> str | None:
     """Retrieve the latest price date for a given symbol from the database."""
     result = db.query(DailyPrice.date).filter(DailyPrice.symbol == symbol).order_by(DailyPrice.date.desc()).first()
     return result[0] if result else None
 
-def ingest_single_stock(symbol: str, force_full: bool) -> int:
+def ingest_single_stock(
+    symbol: str,
+    force_full: bool,
+    rate_limiter: YFinanceRateLimiter | None = None,
+    request_delay: float | None = None,
+) -> int:
     """Ingest price history for a single stock. Returns count of rows added."""
     db: Session = SessionLocal()
     try:
@@ -39,8 +48,14 @@ def ingest_single_stock(symbol: str, force_full: bool) -> int:
         if start_date > end_date:
             return 0
             
-        # Fetch prices from yfinance
-        df = fetch_yfinance_prices(symbol, start_date, end_date)
+        # Fetch prices from yfinance (rate-limited across worker threads)
+        df = fetch_yfinance_prices(
+            symbol,
+            start_date,
+            end_date,
+            rate_limiter=rate_limiter,
+            request_delay=request_delay,
+        )
         if df.empty:
             return 0
             
@@ -53,8 +68,12 @@ def ingest_single_stock(symbol: str, force_full: bool) -> int:
     finally:
         db.close()
 
-def ingest_all_prices(force_full: bool = False, max_workers: int = 15):
-    """Sync universe and ingest price histories concurrently."""
+def ingest_all_prices(
+    force_full: bool = False,
+    max_workers: int = 4,
+    request_delay: float = DEFAULT_YFINANCE_REQUEST_DELAY,
+):
+    """Sync universe and ingest price histories concurrently with request pacing."""
     print("Initializing database...")
     init_db()
     
@@ -74,14 +93,21 @@ def ingest_all_prices(force_full: bool = False, max_workers: int = 15):
             return
         
         symbols = [s.symbol for s in stocks]
-        print(f"Starting price ingestion for {len(symbols)} stocks using {max_workers} threads...")
+        print(
+            f"Starting price ingestion for {len(symbols)} stocks using {max_workers} threads "
+            f"(delay={request_delay:.2f}s)..."
+        )
         
+        rate_limiter = YFinanceRateLimiter(min_interval=request_delay)
         total_rows_ingested = 0
         success_stocks = 0
         
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             # Submit all stock ingestion tasks
-            futures = {executor.submit(ingest_single_stock, sym, force_full): sym for sym in symbols}
+            futures = {
+                executor.submit(ingest_single_stock, sym, force_full, rate_limiter, request_delay): sym
+                for sym in symbols
+            }
             
             for index, future in enumerate(as_completed(futures)):
                 sym = futures[future]
@@ -104,8 +130,14 @@ def ingest_all_prices(force_full: bool = False, max_workers: int = 15):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Ingest historical stock prices from yfinance info")
-    parser.add_argument("--workers", type=int, default=15, help="Number of concurrent threads")
+    parser.add_argument("--workers", type=int, default=4, help="Number of concurrent threads")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=DEFAULT_YFINANCE_REQUEST_DELAY,
+        help="Minimum delay in seconds between yfinance requests across threads",
+    )
     parser.add_argument("--force", action="store_true", help="Force full 1-year ingestion, overwriting local prices")
     args = parser.parse_args()
     
-    ingest_all_prices(force_full=args.force, max_workers=args.workers)
+    ingest_all_prices(force_full=args.force, max_workers=args.workers, request_delay=args.delay)

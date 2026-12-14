@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import time
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
@@ -6,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.backend.models.schemas import StockResponse, StockPrice, StockFundamental
 from src.db.connection import SessionLocal
 from src.db.models import Stock, DailyPrice, FundamentalsSnapshot
+from src.utils.numbers import sanitize_finite_float
 
 router = APIRouter(prefix="/stocks")
 
@@ -39,12 +41,15 @@ def get_stocks(db: Session = Depends(get_db)):
             DailyPrice.close
         ).filter(DailyPrice.date >= one_year_ago).order_by(DailyPrice.date.asc()).all()
         
-        # Group close prices by symbol
+        # Group close prices by symbol, ignoring non-finite rows
         symbol_prices = {}
         for pr in price_records:
+            close = sanitize_finite_float(pr.close)
+            if close is None:
+                continue
             if pr.symbol not in symbol_prices:
                 symbol_prices[pr.symbol] = []
-            symbol_prices[pr.symbol].append(pr.close)
+            symbol_prices[pr.symbol].append(close)
             
         # Step 1: Calculate 1-year performance and technical indicators for all stocks
         stock_metrics = {}
@@ -116,9 +121,13 @@ def get_stocks(db: Session = Depends(get_db)):
             sales_growth = None
             
             if snap:
-                roe_val = snap.roe_current or snap.roe_5yr
-                roce_val = snap.roce_current or snap.roce_5yr
-                sales_growth = snap.sales_growth_3yr
+                roe_val = sanitize_finite_float(snap.roe_current)
+                if roe_val is None:
+                    roe_val = sanitize_finite_float(snap.roe_5yr)
+                roce_val = sanitize_finite_float(snap.roce_current)
+                if roce_val is None:
+                    roce_val = sanitize_finite_float(snap.roce_5yr)
+                sales_growth = sanitize_finite_float(snap.sales_growth_3yr)
                 fund_data = StockFundamental(
                     as_of_date=snap.as_of_date,
                     market_cap=snap.market_cap,
@@ -200,16 +209,26 @@ def get_stock_prices(symbol: str, db: Session = Depends(get_db)):
             DailyPrice.date >= one_year_ago
         ).order_by(DailyPrice.date.asc()).all()
         
-        return [
-            StockPrice(
-                date=p.date,
-                open=p.open,
-                high=p.high,
-                low=p.low,
-                close=p.close,
-                volume=p.volume
-            ) for p in prices
-        ]
+        results = []
+        for p in prices:
+            open_px = sanitize_finite_float(p.open)
+            high_px = sanitize_finite_float(p.high)
+            low_px = sanitize_finite_float(p.low)
+            close_px = sanitize_finite_float(p.close)
+            vol = sanitize_finite_float(p.volume)
+            if None in (open_px, high_px, low_px, close_px, vol):
+                continue
+            results.append(
+                StockPrice(
+                    date=p.date,
+                    open=open_px,
+                    high=high_px,
+                    low=low_px,
+                    close=close_px,
+                    volume=int(vol)
+                )
+            )
+        return results
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error retrieving prices for {symbol}: {str(e)}")
 
@@ -219,9 +238,11 @@ def run_unified_sync():
         from ingest_prices import ingest_all_prices
         from fundamentals_yfinance_ingest import ingest_all_fundamentals
         # 1. Sync prices (syncs universe + pulls historical prices)
-        ingest_all_prices(force_full=False, max_workers=10)
+        ingest_all_prices(force_full=False, max_workers=4, request_delay=0.25)
+        # Cooldown between bulk price and fundamentals bursts to avoid rate limits
+        time.sleep(5)
         # 2. Sync fundamentals snapshots
-        ingest_all_fundamentals(max_workers=10)
+        ingest_all_fundamentals(max_workers=4, request_delay=0.35)
     except Exception as e:
         import sys
         print(f"Error during unified stock sync: {e}", file=sys.stderr)

@@ -6,16 +6,14 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from src.db.connection import SessionLocal
 from src.db.queries import init_db, save_fundamentals, get_all_stocks
+from src.utils.numbers import sanitize_finite_float
 
 # Clean numeric values from CSV (handles commas, percent signs, etc.)
 def clean_numeric(val: str) -> float | None:
     if not val or val.strip() == "" or val.strip() == "-":
         return None
     cleaned = re.sub(r"[^\d\.\-]", "", val)
-    try:
-        return float(cleaned)
-    except ValueError:
-        return None
+    return sanitize_finite_float(cleaned)
 
 # Find the best column name match based on standard variations
 def find_column(headers: list[str], patterns: list[str]) -> str | None:

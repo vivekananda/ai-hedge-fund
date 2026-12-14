@@ -2,6 +2,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 from src.db.connection import engine, Base
 from src.db.models import Stock, DailyPrice, FundamentalsSnapshot, WeeklyPick, WeeklyPipelineRun, SimulationRun, Watchlist
+from src.utils.numbers import sanitize_finite_float
 
 def init_db():
     """Provision database tables if they do not exist."""
@@ -84,15 +85,22 @@ def save_daily_prices(db: Session, symbol: str, prices_df: pd.DataFrame):
         ).delete(synchronize_session=False)
 
     for date_idx, row in prices_df.iterrows():
+        open_px = sanitize_finite_float(row["open"])
+        high_px = sanitize_finite_float(row["high"])
+        low_px = sanitize_finite_float(row["low"])
+        close_px = sanitize_finite_float(row["close"])
+        volume = sanitize_finite_float(row["volume"])
+        if None in (open_px, high_px, low_px, close_px, volume):
+            continue
         date_str = date_idx.strftime("%Y-%m-%d")
         daily_price = DailyPrice(
             symbol=symbol,
             date=date_str,
-            open=float(row["open"]),
-            high=float(row["high"]),
-            low=float(row["low"]),
-            close=float(row["close"]),
-            volume=int(row["volume"])
+            open=open_px,
+            high=high_px,
+            low=low_px,
+            close=close_px,
+            volume=int(volume)
         )
         db.add(daily_price)
     db.commit()
@@ -131,15 +139,15 @@ def save_fundamentals(db: Session, symbol: str, metrics: dict):
         db.add(snap)
         
     snap.as_of_date = metrics.get("as_of_date")
-    snap.market_cap = metrics.get("market_cap")
-    snap.pe_ratio = metrics.get("pe_ratio")
-    snap.pb_ratio = metrics.get("pb_ratio")
-    snap.roe_5yr = metrics.get("roe_5yr")
-    snap.roce_5yr = metrics.get("roce_5yr")
-    snap.debt_to_equity = metrics.get("debt_to_equity")
-    snap.sales_growth_3yr = metrics.get("sales_growth_3yr")
-    snap.roce_current = metrics.get("roce_current")
-    snap.roe_current = metrics.get("roe_current")
+    snap.market_cap = sanitize_finite_float(metrics.get("market_cap"))
+    snap.pe_ratio = sanitize_finite_float(metrics.get("pe_ratio"))
+    snap.pb_ratio = sanitize_finite_float(metrics.get("pb_ratio"))
+    snap.roe_5yr = sanitize_finite_float(metrics.get("roe_5yr"))
+    snap.roce_5yr = sanitize_finite_float(metrics.get("roce_5yr"))
+    snap.debt_to_equity = sanitize_finite_float(metrics.get("debt_to_equity"))
+    snap.sales_growth_3yr = sanitize_finite_float(metrics.get("sales_growth_3yr"))
+    snap.roce_current = sanitize_finite_float(metrics.get("roce_current"))
+    snap.roe_current = sanitize_finite_float(metrics.get("roe_current"))
     
     db.commit()
     return snap

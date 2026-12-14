@@ -11,7 +11,11 @@ logger = logging.getLogger(__name__)
 
 from src.db.connection import SessionLocal
 from src.db.queries import get_daily_prices, save_daily_prices, get_fundamentals, get_all_stocks
-from src.data.yfinance_client import fetch_yfinance_prices, clean_ticker
+from src.data.yfinance_client import (
+    fetch_yfinance_prices,
+    clean_ticker,
+    run_with_yfinance_rate_limit,
+)
 from src.data.cache import get_cache
 from src.data.models import (
     CompanyNews,
@@ -181,8 +185,7 @@ def get_financial_metrics(
             # Fallback to yfinance active metrics
             print(f"Fundamentals snapshot not found in DB for {formatted_ticker}, falling back to yfinance info.")
             try:
-                t_obj = yf.Ticker(formatted_ticker)
-                info = t_obj.info
+                info = run_with_yfinance_rate_limit(lambda: yf.Ticker(formatted_ticker).info)
                 market_cap = info.get("marketCap")
                 pe_ratio = info.get("trailingPE") or info.get("forwardPE")
                 pb_ratio = info.get("priceToBook")
@@ -286,10 +289,11 @@ def search_line_items(
     
     # Query yfinance financials
     try:
-        t_obj = yf.Ticker(formatted_ticker)
-        cashflow = t_obj.cashflow
-        financials = t_obj.financials
-        balance_sheet = t_obj.balance_sheet
+        def _fetch_statements():
+            ticker_obj = yf.Ticker(formatted_ticker)
+            return ticker_obj, ticker_obj.cashflow, ticker_obj.financials, ticker_obj.balance_sheet
+
+        t_obj, cashflow, financials, balance_sheet = run_with_yfinance_rate_limit(_fetch_statements)
         
         # If statements are empty, raise an error to avoid creating mock data
         if cashflow.empty or financials.empty or balance_sheet.empty:
@@ -302,8 +306,10 @@ def search_line_items(
         for col in cols[:limit]:
             report_date = col.strftime("%Y-%m-%d")
             
-            # Extract metrics safely (row index name matches in yfinance)
+            # Extract metrics safely (row index name and column date must both exist)
             def extract(df, index_names):
+                if col not in df.columns:
+                    return 0.0
                 for name in index_names:
                     if name in df.index:
                         val = df.loc[name, col]

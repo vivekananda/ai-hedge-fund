@@ -1,9 +1,12 @@
 from datetime import datetime, timedelta
-from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
+from typing import Annotated, List, Optional, Dict, Any
 from src.llm.models import DEFAULT_MODEL_NAME, DEFAULT_MODEL_PROVIDER, ModelProvider
 from enum import Enum
 from app.backend.services.graph import extract_base_agent_key
+from src.utils.numbers import sanitize_finite_float
+
+FiniteFloat = Annotated[Optional[float], BeforeValidator(sanitize_finite_float)]
 
 
 class FlowRunStatus(str, Enum):
@@ -142,22 +145,22 @@ class HedgeFundRequest(BaseHedgeFundRequest):
 
 class StockFundamental(BaseModel):
     as_of_date: Optional[str] = None
-    market_cap: Optional[float] = None
-    pe_ratio: Optional[float] = None
-    pb_ratio: Optional[float] = None
-    roe: Optional[float] = None
-    roce: Optional[float] = None
-    debt_to_equity: Optional[float] = None
-    sales_growth_3yr: Optional[float] = None
+    market_cap: FiniteFloat = None
+    pe_ratio: FiniteFloat = None
+    pb_ratio: FiniteFloat = None
+    roe: FiniteFloat = None
+    roce: FiniteFloat = None
+    debt_to_equity: FiniteFloat = None
+    sales_growth_3yr: FiniteFloat = None
 
 
 class StockResponse(BaseModel):
     symbol: str
     name: str
     sector: Optional[str] = None
-    performance_1y: Optional[float] = None
+    performance_1y: FiniteFloat = None
     fundamentals: Optional[StockFundamental] = None
-    rs_rating: Optional[float] = None
+    rs_rating: FiniteFloat = None
     is_minervini_trend: Optional[bool] = None
     is_canslim: Optional[bool] = None
 
